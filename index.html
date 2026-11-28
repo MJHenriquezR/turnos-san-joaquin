@@ -141,6 +141,8 @@ a.ticket:hover{border-color:var(--muted)}
 .cta{display:grid;gap:8px;margin-block:20px}
 .row{display:grid;grid-template-columns:1fr 1fr;gap:8px}
 .confirm{display:grid;gap:8px;background:var(--surface);border:1.5px solid var(--stop);border-radius:var(--r);padding:14px;margin-block:20px}
+.confirm input,.confirm select{font:inherit;color:var(--ink);background:var(--surface);border:1.5px solid var(--line);border-radius:10px;padding:10px;width:100%;min-width:0}
+.confirm label{font-weight:600}
 
 .empty{display:grid;gap:4px;background:var(--surface);border:1.5px dashed var(--line);border-radius:var(--r);padding:16px;margin-top:20px}
 .tp{display:grid;gap:2px;border-radius:var(--r);padding:12px 14px;background:var(--sunk);margin-top:16px;font-size:14px}
@@ -350,7 +352,7 @@ function seed(sector){
   t.estado = "cancelado";
   t.aviso = {texto:"Perdón, al final no voy mañana. Me salió algo temprano.", ts: Date.now() - 14*60000};
   var mis = {}; mis[id] = {clase:"08:20", visto:false};
-  return {v:1, seededOn: todayKey(), sector: sector, touched:false, trips: trips, mis: mis, search: searchDefaults(), form: null};
+  return {v:1, seededOn: todayKey(), sector: sector, touched:false, trips: trips, mis: mis, cancelaciones:{}, search: searchDefaults(), form: null};
 }
 function load(){
   try {
@@ -371,7 +373,19 @@ if (!state){
   state = seed(SECT[prev] ? prev : "buin");
   save();
 }
-var ui = {confirm:null, flash:null, lastHash:null};
+state.cancelaciones = state.cancelaciones || {};
+var ui = {confirm:null, reserveConfirm:null, edit:null, flash:null, lastHash:null, detailFrom:null, searchY:0, restoreSearch:false};
+function recibo(t){
+  var records = state.cancelaciones[t.id] || [];
+  if (!records.length) return "";
+  var active = t.pasajeros.indexOf("Tú") >= 0 || t.espera.indexOf("Tú") >= 0;
+  return '<div class="banner stop"><strong>' + (active ? "Historial de cancelaciones como pasajero" : "Reserva cancelada como pasajero") + '</strong>' + records.map(function(r){
+    return '<span>' + new Date(r.ts).toLocaleString("es-CL") + ' · ' + (r.cobra ? "Aporte por cancelación: " + money(r.monto) + ", salvo enfermedad o emergencia." : "Monto a pagar por esta cancelación: $0.") + '</span>';
+  }).join("") + '<span class="small">No se realiza ningún cobro real en este prototipo.</span></div>';
+}
+function esperaInfo(t){
+  return 'Los cupos liberados se asignan por orden de llegada hasta la salida (' + fmt(t.salida) + '). Si obtienes un cupo, aparecerá como reservado en Mis viajes. Este prototipo no envía notificaciones externas.';
+}
 
 /* ---------- Consultas ---------- */
 function trip(id){ for (var i=0;i<state.trips.length;i++) if (state.trips[i].id === id) return state.trips[i]; return null; }
@@ -414,10 +428,18 @@ function candidatos(f){
   });
 }
 function ordenar(list, key){
-  return list.sort(function(a,b){ var la = libres(a) > 0 ? 0 : 1, lb = libres(b) > 0 ? 0 : 1; return la - lb || key(a) - key(b); });
+  return list.sort(function(a,b){ return key(a) - key(b); });
+}
+function reservable(t){ return libres(t) > 0 && t.cond !== -1 && t.pasajeros.indexOf("Tú") < 0 && t.espera.indexOf("Tú") < 0; }
+function resultsHTML(list, fit, suffix, orderLabel){
+  var available = list.filter(reservable);
+  var full = list.filter(function(t){ return libres(t) <= 0 && t.cond !== -1 && t.pasajeros.indexOf("Tú") < 0 && t.espera.indexOf("Tú") < 0; });
+  var other = list.filter(function(t){ return available.indexOf(t) < 0 && full.indexOf(t) < 0; });
+  function group(title, items){ return items.length ? '<h3 class="res-h2">' + title + '</h3><div class="list">' + items.map(function(t){return cardHTML(t,{fit:fit(t)});}).join("") + '</div>' : ''; }
+  return '<h2 class="res-h">' + available.length + ' ' + plural(available.length,"turno reservable","turnos reservables") + suffix + '</h2>' + (available.length ? group("Cupos disponibles",available) : '<p class="muted">No hay cupos disponibles para reservar.</p>') + group("Turnos llenos · lista de espera",full) + group("Tus turnos, reservas y listas de espera",other) + '<p class="small muted">Ordenados por hora de ' + orderLabel + ' dentro de cada grupo.</p>';
 }
 function buscarIda(base, T){
-  var ok = ordenar(base.filter(function(t){ return t.llegada <= T && t.llegada >= T-80; }), function(t){ return T - t.llegada; });
+  var ok = ordenar(base.filter(function(t){ return t.llegada <= T && t.llegada >= T-80; }), function(t){ return t.llegada; });
   var tarde = base.filter(function(t){ return t.llegada > T && t.llegada <= T+40; }).sort(function(a,b){ return a.llegada-b.llegada; });
   return {ok:ok, tarde:tarde};
 }
@@ -451,7 +473,7 @@ function seatsHTML(t){
   var s = "";
   for (var i=0;i<t.cupos;i++) s += '<span class="seat' + (i < t.pasajeros.length ? " taken" : "") + '"></span>';
   var L = libres(t);
-  return '<span><span class="seats" aria-hidden="true">' + s + '</span><b>' + (L > 0 ? L + " " + plural(L,"cupo libre","cupos libres") : "Lleno" + (t.espera.length ? " · " + t.espera.length + " en espera" : "")) + '</b></span>';
+  return '<span><span class="seats" aria-hidden="true">' + s + '</span><b>' + (L > 0 ? L + " " + plural(L,"cupo disponible","cupos disponibles") : "Completo · sin cupos" + (t.espera.length ? " · " + t.espera.length + " en espera" : "")) + '</b></span>';
 }
 function routeHTML(t, big){
   var ida = t.sentido === "ida";
@@ -468,6 +490,7 @@ function cardHTML(t, ctx){
   var tag = ctx.preview ? "div" : "a";
   var href = ctx.preview ? "" : ' href="#viaje-' + t.id + '"';
   var top = "";
+  if (ctx.preview){ top = '<div class="card-top"><span>' + diaLabel(t.dia) + ' · ' + diaFecha(t.dia) + ' · ' + (t.sentido === "ida" ? "Ida" : "Vuelta") + '</span></div>'; }
   if (ctx.role){
     top = '<div class="card-top"><span>' + diaLabel(t.dia) + ' · ' + diaFecha(t.dia) + ' · ' + (t.sentido === "ida" ? "Ida" : "Vuelta") + '</span><span class="pill ' + ctx.role.cls + '">' + ctx.role.txt + '</span></div>';
   }
@@ -501,9 +524,9 @@ function viewBuscar(){
   h += '<div class="seg" role="group" aria-label="Sentido del viaje">' + segBtn("search","sentido","ida","Ida al campus",s.sentido) + segBtn("search","sentido","vuelta","Vuelta a casa",s.sentido) + '</div>';
   h += field("Día", '<div class="chips">' + [0,1,2].map(function(d){ return chip("search","dia",d,diaLabel(d),diaFecha(d),s.dia===d); }).join("") + '</div>');
   if (s.sentido === "ida"){
-    h += field("Tu primera clase empieza a las", '<div class="scroller">' + MOD_INI.map(function(m){ return chip("search","clase",m[1],fmtH(toMin(m[1])),"Módulo " + m[0],s.clase===m[1],true); }).join("") + '</div>');
+    h += field("Tu primera clase empieza a las", '<div class="chips">' + MOD_INI.map(function(m){ return chip("search","clase",m[1],fmtH(toMin(m[1])),"Módulo " + m[0],s.clase===m[1],true); }).join("") + '</div>');
   } else {
-    h += field("Tu última clase termina a las", '<div class="scroller">' + MOD_FIN.map(function(m){ return chip("search","fin",m[1],fmtH(toMin(m[1])),"Módulo " + m[0],s.fin===m[1],true); }).join("") + '</div>');
+    h += field("Tu última clase termina a las", '<div class="chips">' + MOD_FIN.map(function(m){ return chip("search","fin",m[1],fmtH(toMin(m[1])),"Módulo " + m[0],s.fin===m[1],true); }).join("") + '</div>');
   }
   h += field("Punto de encuentro", '<div class="chips">' + chip("search","punto","todos","Cualquiera","",s.punto==="todos") +
     S.puntos.map(function(p,i){ return chip("search","punto",String(i),esc(p),"",s.punto===String(i)); }).join("") + '</div>');
@@ -513,8 +536,7 @@ function viewBuscar(){
   if (s.sentido === "ida"){
     var T = toMin(s.clase), r = buscarIda(base, T);
     if (r.ok.length){
-      h += '<h2 class="res-h">' + r.ok.length + ' ' + plural(r.ok.length,"turno llega","turnos llegan") + ' a tiempo para las ' + fmtH(T) + '</h2>';
-      h += '<div class="list">' + r.ok.map(function(t){ return cardHTML(t,{fit:fitIda(t,T)}); }).join("") + '</div>';
+      h += resultsHTML(r.ok,function(t){return fitIda(t,T);}," a tiempo para las " + fmtH(T),"llegada");
     } else {
       h += '<div class="empty"><strong>Ningún turno llega a tiempo para las ' + fmtH(T) + '</strong><span class="muted">Prueba con otro punto de encuentro o revisa la alternativa de abajo.</span></div>';
     }
@@ -525,8 +547,7 @@ function viewBuscar(){
   } else {
     var E = toMin(s.fin), v = buscarVuelta(base, E);
     if (v.ok.length){
-      h += '<h2 class="res-h">' + v.ok.length + ' ' + plural(v.ok.length,"turno sale","turnos salen") + ' después de las ' + fmtH(E) + '</h2>';
-      h += '<div class="list">' + v.ok.map(function(t){ return cardHTML(t,{fit:fitVuelta(t,E)}); }).join("") + '</div>';
+      h += resultsHTML(v.ok,function(t){return fitVuelta(t,E);}," desde las " + fmtH(E),"salida");
     } else {
       h += '<div class="empty"><strong>No hay turnos de vuelta en las 2 h 30 min siguientes a las ' + fmtH(E) + '</strong><span class="muted">' + (v.sig ? "El siguiente sale a las " + fmtH(v.sig.salida) + "." : "No hay más turnos publicados para ese día.") + '</span></div>';
       if (v.sig) h += '<div class="list" style="margin-top:10px">' + cardHTML(v.sig,{fit:fitVuelta(v.sig,E)}) + '</div>';
@@ -558,9 +579,10 @@ function viewViaje(id){
 function viewPasajero(t){
   var c = getCond(t), mine = state.mis[t.id], res = t.pasajeros.indexOf("Tú") >= 0, esp = t.espera.indexOf("Tú") >= 0, L = libres(t), k = costo(t);
   if (mine && t.estado === "cancelado" && !mine.visto){ mine.visto = true; save(); }
-  var h = '<a class="back" href="#' + (mine ? "viajes" : "buscar") + '">← ' + (mine ? "Mis viajes" : "Volver a la búsqueda") + '</a>';
+  var back = ui.detailFrom && ui.detailFrom.id === t.id ? ui.detailFrom.view : (mine || state.cancelaciones[t.id] ? "viajes" : "buscar");
+  var h = '<a class="back" href="#' + back + '">← ' + (back === "viajes" ? "Mis viajes" : "Volver a resultados") + '</a>';
   h += '<p class="eyebrow">' + (t.sentido === "ida" ? "Ida a San Joaquín" : "Vuelta desde San Joaquín") + ' · ' + diaLabel(t.dia) + ' ' + diaFecha(t.dia) + '</p>';
-  h += '<h1>Turno de ' + esc(c.n) + '</h1>';
+  h += '<h1>Turno de ' + esc(c.n) + '</h1><p class="small muted">Rol: pasajero</p>' + recibo(t);
 
   if (t.estado === "cancelado"){
     h += '<div class="banner stop"><strong>' + esc(c.n) + ' canceló este turno</strong>' + (t.aviso ? '<span>“' + esc(t.aviso.texto) + '” · avisó ' + hace(t.aviso.ts) + '</span>' : '') + '</div>';
@@ -577,7 +599,7 @@ function viewPasajero(t){
       '<li>' + k.txt + '</li></ol></div>';
   }
   if (esp){
-    h += '<div class="banner warn"><strong>Estás en la lista de espera · puesto ' + (t.espera.indexOf("Tú")+1) + '</strong><span>Si alguien cancela, el cupo pasa a la primera persona de la lista. Lo verás en Mis viajes.</span></div>';
+    h += '<div class="banner warn"><strong>Estás en la lista de espera · puesto ' + (t.espera.indexOf("Tú")+1) + '</strong><span>' + (isPast(t) ? "Este turno ya salió; la lista de espera terminó." : esperaInfo(t)) + '</span></div>';
   }
 
   h += '<div class="panel">' + routeHTML(t, true) + '<p class="small muted" style="margin:10px 0 0">Viaje de unos ' + fmtDur(t.llegada - t.salida) + '. ' + seatsHTML(t) + '</p></div>';
@@ -600,19 +622,21 @@ function viewPasajero(t){
   } else if (isPast(t)){
     h += '<div class="empty"><strong>Este turno ya salió</strong></div>';
   } else if (L > 0){
-    h += '<div class="cta"><button type="button" class="btn primary" data-act="reserve" data-id="' + t.id + '">Reservar cupo · ' + money(t.aporte) + '</button>' +
+    if (ui.reserveConfirm === t.id){
+      h += '<div class="confirm" role="group" aria-label="Confirmar reserva"><strong>¿Confirmar tu reserva como pasajero?</strong><span>Aporte por viaje: ' + money(t.aporte) + '. ' + k.txt + '</span><div class="row"><button type="button" class="btn primary" data-act="reserve" data-id="' + t.id + '">Confirmar reserva</button><button type="button" class="btn secondary" data-act="reserve-no">Volver</button></div></div>';
+    } else h += '<div class="cta"><button type="button" class="btn primary" data-act="reserve-ask" data-id="' + t.id + '">' + (state.cancelaciones[t.id] ? "Reservar nuevamente" : "Reservar cupo") + ' · ' + money(t.aporte) + '</button>' +
       '<p class="small muted center" style="margin:0">Pagas después del viaje. Puedes cancelar desde Mis viajes con las condiciones de arriba.</p></div>';
   } else {
     h += '<div class="cta"><button type="button" class="btn secondary" data-act="wait" data-id="' + t.id + '">Unirme a la lista de espera</button>' +
-      '<p class="small muted center" style="margin:0">' + (t.espera.length ? t.espera.length + " " + plural(t.espera.length,"persona está","personas están") + " antes que tú." : "Serías la primera persona de la lista.") + '</p></div>';
+      '<p class="small muted center" style="margin:0">' + (t.espera.length ? t.espera.length + " " + plural(t.espera.length,"persona está","personas están") + " antes que tú." : "Serías la primera persona de la lista.") + ' ' + esperaInfo(t) + '</p></div>';
   }
   return h;
 }
 
 function confirmHTML(t, c){
-  if (ui.confirm !== t.id) return '<div class="cta"><button type="button" class="btn danger" data-act="cancel-ask" data-id="' + t.id + '">Cancelar mi cupo</button></div>';
+  if (ui.confirm !== t.id) return '<div class="cta"><button type="button" class="btn danger" data-act="cancel-ask" data-id="' + t.id + '">Cancelar mi cupo como pasajero</button></div>';
   var k = costo(t);
-  return '<div class="confirm" role="group" aria-label="Confirmar cancelación"><strong>¿Cancelar tu cupo con ' + esc(c.n) + '?</strong>' +
+  return '<div class="confirm" role="group" aria-label="Confirmar cancelación"><strong>¿Cancelar tu cupo como pasajero con ' + esc(c.n) + '?</strong>' +
     '<span>' + k.txt + '</span><span class="muted">' + (t.espera.length ? "El cupo pasará a " + esc(t.espera[0]) + ", que está primero en la lista de espera." : "El cupo quedará libre para otra persona.") + '</span>' +
     '<div class="row"><button type="button" class="btn danger" data-act="cancel-yes" data-id="' + t.id + '">Sí, cancelar</button><button type="button" class="btn secondary" data-act="cancel-no">No, mantener</button></div></div>';
 }
@@ -624,11 +648,11 @@ function alternativasHTML(t, clase){
   var list;
   if (t.sentido === "ida"){
     list = buscarIda(base, T).ok;
-    h += list.length ? '<div class="list">' + list.map(function(x){ return cardHTML(x,{fit:fitIda(x,T)}); }).join("") + '</div>' :
+    h += list.length ? resultsHTML(list,function(x){return fitIda(x,T);}," a tiempo","llegada") :
       '<div class="empty"><strong>No quedan turnos que lleguen a tiempo</strong></div>';
   } else {
     list = buscarVuelta(base, T).ok;
-    h += list.length ? '<div class="list">' + list.map(function(x){ return cardHTML(x,{fit:fitVuelta(x,T)}); }).join("") + '</div>' :
+    h += list.length ? resultsHTML(list,function(x){return fitVuelta(x,T);}," de vuelta","salida") :
       '<div class="empty"><strong>No quedan turnos de vuelta cercanos</strong></div>';
   }
   return h + tpHTML(t.sector, t.sentido, T) + '</section>';
@@ -646,10 +670,11 @@ function waText(t){
 }
 
 function viewConductor(t){
-  var h = '<a class="back" href="#viajes">← Mis viajes</a>';
-  h += '<p class="eyebrow">' + (t.sentido === "ida" ? "Ida a San Joaquín" : "Vuelta desde San Joaquín") + ' · ' + diaLabel(t.dia) + ' ' + diaFecha(t.dia) + '</p><h1>Tu turno</h1>';
+  var back = ui.detailFrom && ui.detailFrom.id === t.id ? ui.detailFrom.view : "viajes";
+  var h = '<a class="back" href="#' + back + '">← ' + (back === "buscar" ? "Volver a resultados" : "Mis viajes") + '</a>';
+  h += '<p class="eyebrow">' + (t.sentido === "ida" ? "Ida a San Joaquín" : "Vuelta desde San Joaquín") + ' · ' + diaLabel(t.dia) + ' ' + diaFecha(t.dia) + '</p><h1>Tu turno</h1><p class="small muted">Rol: conductor</p>';
   if (t.estado === "cancelado"){
-    h += '<div class="banner stop"><strong>Cancelaste este turno</strong><span>Las personas con cupo lo ven como cancelado en Mis viajes, con otras opciones para llegar.</span></div>';
+    h += '<div class="banner stop"><strong>Turno cancelado como conductor</strong><span>Esta demo muestra el estado cancelado y no procesa cobros ni envía mensajes reales.</span></div>';
   } else if (ui.flash && ui.flash.id === t.id){
     h += '<div class="banner go"><strong>Turno publicado</strong><span>Ya aparece en Buscar turno para quienes ' + (t.sentido === "ida" ? "tienen clase a las " + fmtH(toMin(claseFor(t))) : "terminan a las " + fmtH(toMin(claseFor(t)))) + ' ' + diaLabel(t.dia).toLowerCase() + '. Compártelo también en el grupo de WhatsApp.</span></div>';
   }
@@ -661,11 +686,15 @@ function viewConductor(t){
   if (t.estado !== "cancelado"){
     h += '<section class="sec"><h2 class="sec-h">Mensaje para el grupo de WhatsApp</h2><textarea id="wa-text" class="wa" readonly aria-label="Mensaje para el grupo de WhatsApp">' + esc(waText(t)) + '</textarea>' +
       '<div class="cta" style="margin-top:8px"><button type="button" class="btn primary" data-act="copy">Copiar mensaje</button></div></section>';
+    if (t.editado) h += '<div class="banner go"><strong>Horario o punto actualizado</strong><span>Revisa el itinerario y comparte el mensaje actualizado con tus pasajeros.</span></div>';
+    if (ui.edit === t.id){
+      h += '<div class="confirm" role="group" aria-label="Editar turno"><strong>Editar horario y punto</strong><label for="edit-time">Hora de salida</label><input type="time" id="edit-time" value="' + fmt(t.salida) + '"><label for="edit-point">' + (t.sentido === "ida" ? "Punto de encuentro" : "Punto de llegada") + '</label><select id="edit-point">' + SECT[t.sector].puntos.map(function(p,i){return '<option value="' + i + '"' + (i === t.punto ? " selected" : "") + '>' + esc(p) + '</option>';}).join("") + '</select><span class="muted">Se recalculará la llegada según el punto. ' + (t.pasajeros.length || t.espera.length ? "Hay pasajeros o personas en espera: avísales antes de guardar. La demo no envía mensajes reales." : "No hay pasajeros ni personas en espera.") + '</span><div class="row"><button type="button" class="btn primary" data-act="edit-save" data-id="' + t.id + '">Guardar cambios</button><button type="button" class="btn secondary" data-act="edit-no">Descartar</button></div></div>';
+    } else if (!isPast(t)) h += '<div class="cta"><button type="button" class="btn secondary" data-act="edit-start" data-id="' + t.id + '">Editar horario y punto</button></div>';
     if (ui.confirm === t.id){
-      h += '<div class="confirm"><strong>¿Cancelar este turno?</strong><span>' + (t.pasajeros.length ? "Se avisará a " + t.pasajeros.map(esc).join(", ") + "." : "Nadie ha reservado todavía.") + '</span>' +
+      h += '<div class="confirm"><strong>¿Cancelar este turno como conductor?</strong><span>' + (t.pasajeros.length ? "Se avisará a " + t.pasajeros.map(esc).join(", ") + "." : "Nadie ha reservado todavía.") + '</span>' +
         '<div class="row"><button type="button" class="btn danger" data-act="driver-cancel-yes" data-id="' + t.id + '">Sí, cancelar turno</button><button type="button" class="btn secondary" data-act="cancel-no">No, mantener</button></div></div>';
     } else {
-      h += '<div class="cta"><button type="button" class="btn danger" data-act="cancel-ask" data-id="' + t.id + '">Cancelar turno</button></div>';
+      h += '<div class="cta"><button type="button" class="btn danger" data-act="cancel-ask" data-id="' + t.id + '">Cancelar turno como conductor</button></div>';
     }
   }
   return h;
@@ -683,7 +712,9 @@ function viewViajes(){
   if (prox.length){
     h += '<h2 class="res-h">Próximos</h2><div class="list">' + prox.map(function(t){ return cardHTML(t,{role:roleOf(t)}); }).join("") + '</div>';
   }
-  if (!pend.length && !prox.length){
+  var history = Object.keys(state.cancelaciones).map(trip).filter(Boolean);
+  if (history.length){ h += '<h2 class="res-h">Historial de cancelaciones como pasajero</h2><div class="list">' + history.map(function(t){ var records = state.cancelaciones[t.id], last = records[records.length-1]; return cardHTML(t,{role:{cls:"bad",txt:"Última cancelación · " + money(last.monto)}}); }).join("") + '</div>'; }
+  if (!pend.length && !prox.length && !history.length){
     h += '<div class="empty"><strong>No tienes viajes por ahora</strong><span class="muted">Busca un turno para reservar un cupo, o publica uno si vas a manejar.</span>' +
       '<div class="row" style="margin-top:8px"><a class="btn primary" href="#buscar">Buscar turno</a><a class="btn secondary" href="#publicar">Publicar turno</a></div></div>';
   }
@@ -709,8 +740,8 @@ function draft(){
 function aporteHint(){
   var S = SECT[state.sector], ap = parseAporte(state.form.aporte);
   if (ap === null) return {err:true, txt:"Escribe el monto en pesos, solo números. Por ejemplo: 2000."};
-  if (ap !== S.tarifa) return {err:false, txt:"La tarifa del grupo es " + money(S.tarifa) + ". Los pasajeros verán tu monto antes de reservar."};
-  return {err:false, txt:"Es la tarifa del grupo " + S.nombre + "."};
+  if (ap !== S.tarifa) return {err:false, txt:"La tarifa sugerida del grupo es " + money(S.tarifa) + ". El aporte es editable; los pasajeros verán tu monto antes de reservar."};
+  return {err:false, txt:"Es la tarifa sugerida del grupo " + S.nombre + ". Puedes modificarla."};
 }
 function viewPublicar(){
   if (!state.form) state.form = formDefaults();
@@ -719,12 +750,12 @@ function viewPublicar(){
   h += '<div class="seg" role="group" aria-label="Sentido del viaje">' + segBtn("form","sentido","ida","Ida al campus",f.sentido) + segBtn("form","sentido","vuelta","Vuelta a casa",f.sentido) + '</div>';
   h += field("Día", '<div class="chips">' + [0,1,2].map(function(x){ return chip("form","dia",x,diaLabel(x),diaFecha(x),f.dia===x); }).join("") + '</div>');
   h += field(ida ? "Quieres llegar para la clase de las" : "Sales después de la clase que termina a las",
-    '<div class="scroller">' + (ida ? MOD_INI : MOD_FIN).map(function(m){ return chip("form","mod",m[0],fmtH(toMin(m[1])),"Módulo " + m[0],f.mod===m[0],true); }).join("") + '</div>');
+    '<div class="chips">' + (ida ? MOD_INI : MOD_FIN).map(function(m){ return chip("form","mod",m[0],fmtH(toMin(m[1])),"Módulo " + m[0],f.mod===m[0],true); }).join("") + '</div>');
   h += field(ida ? "Punto de encuentro" : "Dejas a los pasajeros en", '<div class="chips">' + S.puntos.map(function(p,i){ return chip("form","punto",String(i),esc(p),"",f.punto===i); }).join("") + '</div>');
   h += field(ida ? "Hora en que pasas por " + esc(S.puntos[f.punto]) : "Hora en que sales del campus",
     '<div class="timebox"><div><span class="t">' + fmt(d.salida) + '</span><span class="lbl">Llegas a ' + (ida ? "San Joaquín" : esc(S.puntos[f.punto])) + ' cerca de las ' + fmtH(d.llegada) + '</span></div>' +
     '<div class="stepper"><button type="button" data-act="ajuste" data-d="-5" aria-label="5 minutos antes">−5</button><button type="button" data-act="ajuste" data-d="5" aria-label="5 minutos después">+5</button></div></div>' +
-    '<p class="hint">Calculado con unos ' + S.dur + ' min de viaje entre ' + S.nombre + ' y el campus. Ajústalo si sueles demorarte otra cosa.</p>');
+    '<p class="hint">Calculado con unos ' + (d.llegada - d.salida) + ' min de viaje entre ' + esc(S.puntos[f.punto]) + ' y el campus. Puedes ajustar el horario de salida y llegada.</p>');
   h += field("Cupos que ofreces", '<div class="stepper"><button type="button" data-act="cupos" data-d="-1" aria-label="Un cupo menos">−</button><output id="cupos-out" aria-live="polite">' + f.cupos + '</output><button type="button" data-act="cupos" data-d="1" aria-label="Un cupo más">+</button></div>');
   h += field('<label for="f-aporte">Aporte por pasajero</label>', '<div class="moneyin"><span>$</span><input id="f-aporte" inputmode="numeric" autocomplete="off" value="' + esc(f.aporte) + '" aria-describedby="aporte-hint"></div><p class="hint' + (hint.err ? " err" : "") + '" id="aporte-hint">' + hint.txt + '</p>');
   h += field("Si un pasajero cancela", '<div class="opts">' + Object.keys(REGLAS).map(function(k){
@@ -748,7 +779,13 @@ function route(){
 function render(){
   var r = route(), hash = location.hash;
   var changed = hash !== ui.lastHash;
-  if (changed && ui.lastHash !== null){ ui.confirm = null; }
+  if (changed && ui.lastHash !== null){
+    if (ui.lastHash === "#buscar" || ui.lastHash === ""){
+      if (!ui.restoreSearch) ui.searchY = window.scrollY;
+      ui.restoreSearch = r.v === "viaje";
+    }
+    ui.confirm = null; ui.reserveConfirm = null; ui.edit = null;
+  }
   var html;
   if (r.v === "viaje") html = viewViaje(r.id);
   else if (r.v === "publicar") html = viewPublicar();
@@ -761,7 +798,7 @@ function render(){
   var n = pendientes().filter(function(t){ return !state.mis[t.id].visto; }).length;
   var b = $("#badge"); b.hidden = !n; b.textContent = n;
   $("#sector-btn").innerHTML = '<span>Desde</span> ' + SECT[state.sector].nombre + ' <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5l3 3 3-3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>';
-  if (changed){ window.scrollTo(0,0); if (ui.lastHash !== null && !(ui.flash && hash === "#viaje-" + ui.flash.id)) ui.flash = null; }
+  if (changed){ var restore = r.v === "buscar" && ui.restoreSearch; window.scrollTo(0,restore ? ui.searchY : 0); if (r.v !== "viaje") ui.restoreSearch = false; if (ui.lastHash !== null && !(ui.flash && hash === "#viaje-" + ui.flash.id)) ui.flash = null; }
   ui.lastHash = hash;
 }
 
@@ -803,8 +840,11 @@ var act = {
     ui.flash = {id:t.id}; save();
     location.hash = "viaje-" + t.id;
   },
+  "reserve-ask": function(el){ ui.reserveConfirm = el.dataset.id; render(); var c = document.querySelector(".confirm"); if (c){ c.scrollIntoView({block:"center"}); var b = c.querySelector("button"); if (b) b.focus(); } },
+  "reserve-no": function(){ ui.reserveConfirm = null; render(); },
   reserve: function(el){
-    var t = trip(el.dataset.id); if (!t || libres(t) <= 0 || isPast(t)) return;
+    var t = trip(el.dataset.id); if (!t || ui.reserveConfirm !== t.id || t.estado !== "ok" || !reservable(t) || isPast(t)) return;
+    ui.reserveConfirm = null;
     t.espera = t.espera.filter(function(n){ return n !== "Tú"; });
     t.pasajeros.push("Tú");
     Object.keys(state.mis).forEach(function(k){ var o = trip(k); if (o && o.estado === "cancelado" && o.dia === t.dia && o.sentido === t.sentido) delete state.mis[k]; });
@@ -814,7 +854,7 @@ var act = {
     toast("Cupo reservado con " + getCond(t).n + ".");
   },
   wait: function(el){
-    var t = trip(el.dataset.id); if (!t) return;
+    var t = trip(el.dataset.id); if (!t || t.estado !== "ok" || isPast(t) || libres(t) > 0 || t.cond === -1 || t.pasajeros.indexOf("Tú") >= 0) return;
     if (t.espera.indexOf("Tú") < 0) t.espera.push("Tú");
     state.mis[t.id] = {clase: claseFor(t), visto:true, espera:true};
     state.touched = true; save(); render(); window.scrollTo(0,0);
@@ -825,17 +865,29 @@ var act = {
     t.espera = t.espera.filter(function(n){ return n !== "Tú"; }); delete state.mis[t.id];
     save(); render(); toast("Saliste de la lista de espera.");
   },
-  "cancel-ask": function(el){ ui.confirm = el.dataset.id; render(); var c = document.querySelector(".confirm"); if (c){ c.scrollIntoView({block:"center"}); var b = c.querySelector("button"); if (b) b.focus(); } },
+  "edit-start": function(el){ ui.edit = el.dataset.id; ui.confirm = null; render(); var c = document.querySelector(".confirm"); if(c) c.scrollIntoView({block:"center"}); },
+  "edit-no": function(){ ui.edit = null; render(); },
+  "edit-save": function(el){
+    var t = trip(el.dataset.id), time = $("#edit-time"), point = $("#edit-point");
+    if (!t || t.cond !== -1 || t.estado !== "ok" || isPast(t) || ui.edit !== t.id || !time || !point || !/^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(time.value)) return toast("Revisa la hora de salida.");
+    var p = +point.value, S = SECT[t.sector]; if (!S.puntos[p]) return toast("Selecciona un punto válido.");
+    var salida = toMin(time.value), llegada = salida + S.dur + S.extra[p], temp = Object.assign({},t,{salida:salida});
+    if (llegada >= 1440 || isPast(temp)) return toast("Selecciona una hora futura con llegada el mismo día.");
+    t.punto = p; t.salida = salida; t.llegada = llegada; t.editado = Date.now(); ui.edit = null; save(); render(); toast("Turno actualizado. Recuerda avisar a tus pasajeros.");
+  },
+  "cancel-ask": function(el){ ui.edit = null; ui.confirm = el.dataset.id; render(); var c = document.querySelector(".confirm"); if (c){ c.scrollIntoView({block:"center"}); var b = c.querySelector("button"); if (b) b.focus(); } },
   "cancel-no": function(){ ui.confirm = null; render(); },
   "cancel-yes": function(el){
-    var t = trip(el.dataset.id); if (!t) return;
+    var t = trip(el.dataset.id); if (!t || t.estado !== "ok" || t.cond === -1 || t.pasajeros.indexOf("Tú") < 0 || ui.confirm !== t.id) return;
+    var k = costo(t);
+    (state.cancelaciones[t.id] || (state.cancelaciones[t.id] = [])).push({cobra:k.cobra, monto:k.cobra ? t.aporte : 0, ts:Date.now()});
     t.pasajeros = t.pasajeros.filter(function(n){ return n !== "Tú"; }); delete state.mis[t.id];
     var msg = "Cancelaste tu cupo.";
-    if (t.espera.length){ var n = t.espera.shift(); t.pasajeros.push(n); msg += " El cupo pasó a " + n + ", que estaba en la lista de espera."; }
+    if (t.espera.length && !isPast(t)){ var n = t.espera.shift(); t.pasajeros.push(n); msg += " El cupo pasó a " + n + ", que estaba en la lista de espera."; }
     ui.confirm = null; ui.flash = null; save(); render(); window.scrollTo(0,0); toast(msg);
   },
   "driver-cancel-yes": function(el){
-    var t = trip(el.dataset.id); if (!t) return;
+    var t = trip(el.dataset.id); if (!t || t.cond !== -1 || t.estado !== "ok" || ui.confirm !== t.id) return;
     t.estado = "cancelado"; t.aviso = {texto:"Turno cancelado por quien conduce.", ts:Date.now()};
     ui.confirm = null; ui.flash = null; save(); render(); window.scrollTo(0,0); toast("Cancelaste el turno.");
   },
@@ -847,7 +899,7 @@ var act = {
       navigator.clipboard.writeText(ta.value).then(function(){ toast("Mensaje copiado. Pégalo en el grupo de WhatsApp."); }, fallback);
     } catch(e){ fallback(); }
   },
-  reset: function(){ state = seed(state.sector); ui.flash = null; ui.confirm = null; save(); render(); window.scrollTo(0,0); toast("Datos de prueba reiniciados."); },
+  reset: function(){ state = seed(state.sector); ui.reserveConfirm = null; ui.edit = null; ui.detailFrom = null; ui.restoreSearch = false; ui.flash = null; ui.confirm = null; save(); render(); window.scrollTo(0,0); toast("Datos de prueba reiniciados."); },
   "sector-open": function(){ openSheet(); },
   "sector-close": function(){},
   "sheet-close": function(el, e){ if (e.target === el) closeSheet(); },
@@ -855,11 +907,14 @@ var act = {
     var k = el.dataset.val; saveSector(k);
     if (!state.touched && k !== state.sector){ state = seed(k); }
     else { state.sector = k; state.form = null; state.search.punto = "todos"; }
+    ui.reserveConfirm = null; ui.edit = null; ui.detailFrom = null; ui.restoreSearch = false;
     save(); closeSheet(); render();
   }
 };
 
 document.addEventListener("click", function(e){
+  var a = e.target.closest('a[href^="#viaje-"]');
+  if (a){ var v = route().v; if (v === "buscar" || v === "viajes") { ui.detailFrom = {id:a.getAttribute("href").slice(7), view:v}; if(v === "buscar"){ ui.searchY = window.scrollY; ui.restoreSearch = true; } } }
   var el = e.target.closest("[data-act]"); if (!el) return;
   var fn = act[el.dataset.act]; if (fn){ fn(el, e); }
 });
